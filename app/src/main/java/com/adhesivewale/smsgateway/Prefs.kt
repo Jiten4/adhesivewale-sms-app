@@ -23,6 +23,12 @@ object Prefs {
             .apply()
     }
 
+    /** -1 = phone's default SIM, -2 = alternate between all SIMs, else a subscription id. */
+    fun simChoice(c: Context): Int = sp(c).getInt("sim", -1)
+    fun setSimChoice(c: Context, v: Int) {
+        sp(c).edit().putInt("sim", v).apply()
+    }
+
     fun setRunning(c: Context, running: Boolean) {
         sp(c).edit().putBoolean("running", running).apply()
     }

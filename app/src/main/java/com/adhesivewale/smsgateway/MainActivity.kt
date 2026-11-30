@@ -8,8 +8,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.concurrent.thread
@@ -20,6 +24,8 @@ class MainActivity : Activity() {
     private lateinit var key: EditText
     private lateinit var interval: EditText
     private lateinit var status: TextView
+    private lateinit var sim: Spinner
+    private var simValues: List<Int> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,6 +35,8 @@ class MainActivity : Activity() {
         key = findViewById(R.id.key)
         interval = findViewById(R.id.interval)
         status = findViewById(R.id.status)
+        sim = findViewById(R.id.sim)
+        loadSims()
 
         url.setText(Prefs.url(this))
         key.setText(Prefs.key(this))
@@ -44,6 +52,39 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.battery).setOnClickListener { openBatterySettings() }
 
         requestMissingPermissions()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        loadSims()
+    }
+
+    private fun loadSims() {
+        val labels = mutableListOf("Phone's default SIM")
+        val values = mutableListOf(-1)
+        val sims = SimHelper.activeSims(this)
+        for (s in sims) {
+            labels.add(s.label)
+            values.add(s.id)
+        }
+        if (sims.size > 1) {
+            labels.add("Both SIMs (take turns)")
+            values.add(SimHelper.ALTERNATE)
+        }
+        if (sims.isEmpty() && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            labels[0] = "Phone's default SIM (allow Phone permission to choose)"
+        }
+        simValues = values
+        sim.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+        val idx = values.indexOf(Prefs.simChoice(this))
+        sim.setSelection(if (idx >= 0) idx else 0)
+        sim.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                Prefs.setSimChoice(this@MainActivity, simValues[position])
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
     }
 
     override fun onResume() {
@@ -85,7 +126,7 @@ class MainActivity : Activity() {
     }
 
     private fun requestMissingPermissions() {
-        val wanted = mutableListOf(Manifest.permission.SEND_SMS)
+        val wanted = mutableListOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE)
         if (Build.VERSION.SDK_INT >= 33) wanted.add(Manifest.permission.POST_NOTIFICATIONS)
         val missing = wanted.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)

@@ -104,10 +104,22 @@ class GatewayService : Service() {
         return arr.length()
     }
 
+    private var rotate = 0
+
     @Suppress("DEPRECATION")
-    private fun smsManager(): SmsManager =
-        if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java)
-        else SmsManager.getDefault()
+    private fun smsManager(): SmsManager {
+        val base: SmsManager =
+            if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java)
+            else SmsManager.getDefault()
+        var subId = Prefs.simChoice(this)
+        if (subId == SimHelper.ALTERNATE) {
+            val ids = SimHelper.activeSims(this).map { it.id }
+            subId = if (ids.isEmpty()) -1 else ids[rotate++ % ids.size]
+        }
+        if (subId < 0) return base
+        return if (Build.VERSION.SDK_INT >= 31) base.createForSubscriptionId(subId)
+        else SmsManager.getSmsManagerForSubscriptionId(subId)
+    }
 
     private fun sendSms(id: Long, phone: String, text: String) {
         try {
