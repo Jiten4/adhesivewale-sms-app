@@ -53,12 +53,6 @@
             android:layout_height="wrap_content"
             android:inputType="number" />
 
-        <CheckBox
-            android:id="@+id/forward"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Forward incoming SMS to website" />
 
         <Button
             android:id="@+id/test"

@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
@@ -20,7 +19,6 @@ class MainActivity : Activity() {
     private lateinit var url: EditText
     private lateinit var key: EditText
     private lateinit var interval: EditText
-    private lateinit var forward: CheckBox
     private lateinit var status: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,13 +28,11 @@ class MainActivity : Activity() {
         url = findViewById(R.id.url)
         key = findViewById(R.id.key)
         interval = findViewById(R.id.interval)
-        forward = findViewById(R.id.forward)
         status = findViewById(R.id.status)
 
         url.setText(Prefs.url(this))
         key.setText(Prefs.key(this))
         interval.setText(Prefs.interval(this).toString())
-        forward.isChecked = Prefs.forward(this)
 
         findViewById<Button>(R.id.test).setOnClickListener { save(); testConnection() }
         findViewById<Button>(R.id.start).setOnClickListener { save(); startGateway() }
@@ -57,7 +53,7 @@ class MainActivity : Activity() {
 
     private fun save() {
         val secs = interval.text.toString().toIntOrNull() ?: 15
-        Prefs.save(this, url.text.toString(), key.text.toString(), secs.coerceIn(5, 600), forward.isChecked)
+        Prefs.save(this, url.text.toString(), key.text.toString(), secs.coerceIn(5, 600), false)
     }
 
     private fun testConnection() {
@@ -89,7 +85,7 @@ class MainActivity : Activity() {
     }
 
     private fun requestMissingPermissions() {
-        val wanted = mutableListOf(Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS)
+        val wanted = mutableListOf(Manifest.permission.SEND_SMS)
         if (Build.VERSION.SDK_INT >= 33) wanted.add(Manifest.permission.POST_NOTIFICATIONS)
         val missing = wanted.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
