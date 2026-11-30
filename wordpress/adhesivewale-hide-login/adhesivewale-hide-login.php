@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Adhesivewale Hide Login
  * Description: Moves the WordPress login page to a secret address. /wp-login.php and /wp-admin show "Page not found" to visitors who are not logged in.
- * Version:     1.0.0
+ * Version:     1.1.0
  * Author:      Adhesivewale
  * License:     GPL-2.0-or-later
  * Requires PHP: 7.4
@@ -20,6 +20,7 @@ class AW_Hide_Login {
 
 	const OPT     = 'aw_hide_login_slug';
 	const XMLRPC  = 'aw_hide_login_xmlrpc';
+	const REDIR   = 'aw_hide_login_redirect';
 	const DEFAULT = 'aw-office';
 
 	private static $is_login_request = false;
@@ -152,9 +153,21 @@ class AW_Hide_Login {
 		exit;
 	}
 
+	/** Where blocked visitors are sent: '' = homepage, '404' = Page not found, or a page/URL on this site. */
 	private static function not_found() {
 		nocache_headers();
-		wp_safe_redirect( home_url( '/404-not-found/' ), 302 );
+		$to = trim( (string) get_option( self::REDIR, '' ) );
+		if ( '404' === $to ) {
+			$url = home_url( '/404-not-found/' );
+		} elseif ( '' === $to ) {
+			$url = home_url( '/' );
+		} elseif ( 0 === strpos( $to, 'http' ) ) {
+			$url = $to;
+		} else {
+			$url = home_url( '/' . ltrim( $to, '/' ) );
+		}
+		// Only addresses on this website are allowed; anything else goes to the homepage.
+		wp_safe_redirect( wp_validate_redirect( $url, home_url( '/' ) ), 302 );
 		exit;
 	}
 
@@ -193,7 +206,7 @@ class AW_Hide_Login {
 			return $v ? '1' : '0';
 		} ) );
 		add_settings_section( 'aw_hide_login', 'Secret login address (Adhesivewale Hide Login)', function () {
-			echo '<p>Visitors who open <code>/wp-admin</code> or <code>/wp-login.php</code> will see "Page not found". <strong>Bookmark your new login address and keep it safe.</strong></p>';
+			echo '<p>Visitors who open <code>/wp-admin</code> or <code>/wp-login.php</code> are sent to the homepage (or the page you choose below). <strong>Bookmark your new login address and keep it safe.</strong></p>';
 		}, 'general' );
 		add_settings_field( self::OPT, 'Login address', function () {
 			$base = get_option( 'permalink_structure' ) ? home_url( '/' ) : home_url( '/' ) . '?';
@@ -205,6 +218,38 @@ class AW_Hide_Login {
 				esc_url( self::login_url() ),
 				esc_html( self::login_url() )
 			);
+		}, 'general', 'aw_hide_login' );
+		register_setting( 'general', self::REDIR, array( 'sanitize_callback' => function ( $v ) {
+			$v = trim( (string) $v );
+			if ( '' === $v || '404' === $v ) {
+				return $v;
+			}
+			return 0 === strpos( $v, 'http' ) ? esc_url_raw( $v ) : sanitize_text_field( '/' . ltrim( $v, '/' ) );
+		} ) );
+		add_settings_field( self::REDIR, 'Show blocked visitors', function () {
+			$cur  = (string) get_option( self::REDIR, '' );
+			$mode = '' === $cur ? 'home' : ( '404' === $cur ? '404' : 'page' );
+			?>
+			<fieldset>
+				<label><input type="radio" name="aw_hl_mode" value="home" <?php checked( $mode, 'home' ); ?>> Homepage <span class="description">(recommended — looks like nothing happened)</span></label><br>
+				<label><input type="radio" name="aw_hl_mode" value="404" <?php checked( $mode, '404' ); ?>> "Page not found"</label><br>
+				<label><input type="radio" name="aw_hl_mode" value="page" <?php checked( $mode, 'page' ); ?>> This page:</label>
+				<input type="text" id="aw_hl_page" class="regular-text" style="max-width:260px" placeholder="/shop/" value="<?php echo esc_attr( 'page' === $mode ? $cur : '' ); ?>">
+				<input type="hidden" name="<?php echo esc_attr( self::REDIR ); ?>" id="aw_hl_value" value="<?php echo esc_attr( $cur ); ?>">
+				<p class="description">Who sees this: anyone who opens /wp-admin, /wp-login.php, /admin or /login without being logged in.</p>
+			</fieldset>
+			<script>
+			(function () {
+				var val = document.getElementById('aw_hl_value'), page = document.getElementById('aw_hl_page');
+				function upd() {
+					var m = document.querySelector('input[name="aw_hl_mode"]:checked').value;
+					val.value = m === 'home' ? '' : (m === '404' ? '404' : page.value);
+				}
+				document.querySelectorAll('input[name="aw_hl_mode"]').forEach(function (r) { r.addEventListener('change', upd); });
+				page.addEventListener('input', function () { document.querySelector('input[name="aw_hl_mode"][value="page"]').checked = true; upd(); });
+			})();
+			</script>
+			<?php
 		}, 'general', 'aw_hide_login' );
 		add_settings_field( self::XMLRPC, 'XML-RPC', function () {
 			printf(
