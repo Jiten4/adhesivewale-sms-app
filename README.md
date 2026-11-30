@@ -6,8 +6,7 @@ website. There is no third-party server, and you own all the code.
 ```
 WooCommerce order ──► WordPress plugin (SMS queue) ◄──polls every 15 s── Android app ──► SIM ──► Customer
                                                     ──► sent / delivered / failed ──►
-                         incoming SMS replies ◄─────────────────────────────────────
-```
+                         ```
 
 ## 1. WordPress plugin
 
@@ -44,5 +43,10 @@ Open the `android/` folder in Android Studio and choose Build → Build APK(s).
 - Use a dedicated phone and SIM that stay plugged in and connected to Wi-Fi.
 - Many Indian prepaid plans cap SMS at about 100 a day. Get an SMS pack if you need more.
 - Use this for order and transactional updates. Don't use it for promotional bulk SMS (TRAI DLT rules).
+- **Bulk / offer SMS:** go to Adhesivewale SMS → Bulk SMS (Excel/CSV). Upload a .xlsx or .csv file with a
+  `phone` column (plus optional `name`, `city`, etc.), write the message using `{name}`, and press Upload.
+  Messages go out one at a time with a random gap, only during sending hours, and stop at the daily limit
+  you set on the main page. Order SMS always go first. You can Pause, Resume or Cancel any campaign.
+- Customers who reply STOP: add their number to the "Do-not-send list" on the main page.
 - From your own PHP code you can call: `aw_send_sms('9876543210', 'Hello');`
 - Failed messages have a **Retry** link in the Recent messages list.

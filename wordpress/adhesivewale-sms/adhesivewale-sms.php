@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Adhesivewale SMS Gateway
  * Description: Sends WooCommerce order SMS through your own Android phone running the Adhesivewale SMS app. No third-party SMS service.
- * Version:     2.0.0
+ * Version:     3.0.0
  * Author:      Adhesivewale
  * License:     GPL-2.0-or-later
  * Requires PHP: 7.4
@@ -23,9 +23,23 @@ class AW_SMS {
 	/* Setup                                                               */
 	/* ------------------------------------------------------------------ */
 
+	const DBV = '3';
+
 	public static function table() {
 		global $wpdb;
 		return $wpdb->prefix . 'aw_sms';
+	}
+
+	public static function campaign_table() {
+		global $wpdb;
+		return $wpdb->prefix . 'aw_sms_campaigns';
+	}
+
+	/** Runs the table upgrade when the plugin is updated by uploading a new zip. */
+	public static function maybe_upgrade() {
+		if ( get_option( 'aw_sms_db' ) !== self::DBV ) {
+			self::activate();
+		}
 	}
 
 	public static function activate() {
@@ -42,12 +56,29 @@ class AW_SMS {
 				status varchar(20) NOT NULL DEFAULT 'queued',
 				error varchar(255) NOT NULL DEFAULT '',
 				order_id bigint(20) unsigned NOT NULL DEFAULT 0,
+				campaign_id bigint(20) unsigned NOT NULL DEFAULT 0,
 				created_at datetime NOT NULL,
 				updated_at datetime NOT NULL,
+				claimed_at datetime DEFAULT NULL,
 				PRIMARY KEY  (id),
-				KEY status (status)
+				KEY status (status),
+				KEY campaign_id (campaign_id),
+				KEY claimed_at (claimed_at)
 			) $c;"
 		);
+		$ct = self::campaign_table();
+		dbDelta(
+			"CREATE TABLE $ct (
+				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+				name varchar(190) NOT NULL DEFAULT '',
+				message text NOT NULL,
+				total int(10) unsigned NOT NULL DEFAULT 0,
+				status varchar(20) NOT NULL DEFAULT 'active',
+				created_at datetime NOT NULL,
+				PRIMARY KEY  (id)
+			) $c;"
+		);
+		update_option( 'aw_sms_db', self::DBV );
 		$s = get_option( self::OPT );
 		$s = is_array( $s ) ? $s : array();
 		if ( empty( $s['api_key'] ) ) {
@@ -70,6 +101,13 @@ class AW_SMS {
 				'refunded'   => 'Hi {name}, your Adhesivewale order #{order_id} has been refunded.',
 			),
 			'enabled'        => array( 'processing' => 1, 'completed' => 1, 'cancelled' => 1 ),
+			// Anti-block limits.
+			'daily_limit'      => 95,  // all SMS per day (orders + bulk)
+			'bulk_daily_limit' => 60,  // bulk/offer SMS per day; the rest is kept free for order SMS
+			'bulk_gap'         => 90,  // average seconds between bulk SMS (randomised +/-30%)
+			'bulk_start'       => 10,  // bulk sending hours (24h, site timezone)
+			'bulk_end'         => 20,
+			'optout'           => '',  // numbers that must never get bulk SMS
 		);
 	}
 
@@ -83,6 +121,7 @@ class AW_SMS {
 	}
 
 	public static function init() {
+		add_action( 'plugins_loaded', array( __CLASS__, 'maybe_upgrade' ) );
 		add_action( 'rest_api_init', array( __CLASS__, 'routes' ) );
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
 		add_action( 'admin_init', array( __CLASS__, 'register' ) );
@@ -168,26 +207,85 @@ class AW_SMS {
 		return array( 'ok' => true, 'site' => get_bloginfo( 'name' ) );
 	}
 
+	/** How many SMS were handed to the phone today. $bulk: null = all, true = bulk only, false = orders only. */
+	public static function sent_today( $bulk = null ) {
+		global $wpdb;
+		$t   = self::table();
+		$sql = $wpdb->prepare( "SELECT COUNT(*) FROM $t WHERE direction = 'out' AND claimed_at >= %s", current_time( 'Y-m-d' ) . ' 00:00:00' );
+		if ( true === $bulk ) {
+			$sql .= ' AND campaign_id > 0';
+		} elseif ( false === $bulk ) {
+			$sql .= ' AND campaign_id = 0';
+		}
+		return (int) $wpdb->get_var( $sql );
+	}
+
+	/** Is "now" inside the bulk sending window? */
+	public static function in_bulk_hours() {
+		$s = self::settings();
+		$h = (int) current_time( 'G' );
+		return $h >= (int) $s['bulk_start'] && $h < (int) $s['bulk_end'];
+	}
+
+	private static function claim( $row ) {
+		global $wpdb;
+		$now = current_time( 'mysql' );
+		// The status condition makes sure a row is never sent twice.
+		return (bool) $wpdb->update(
+			self::table(),
+			array( 'status' => 'sending', 'updated_at' => $now, 'claimed_at' => $now ),
+			array( 'id' => $row['id'], 'status' => 'queued' )
+		);
+	}
+
 	public static function api_pending( WP_REST_Request $req ) {
 		global $wpdb;
 		update_option( 'aw_sms_last_seen', time(), false );
+		$s     = self::settings();
 		$t     = self::table();
+		$ct    = self::campaign_table();
 		$limit = min( 20, max( 1, (int) $req->get_param( 'limit' ) ?: 5 ) );
-		$rows  = $wpdb->get_results(
-			$wpdb->prepare( "SELECT id, phone, text FROM $t WHERE direction = 'out' AND status = 'queued' ORDER BY id ASC LIMIT %d", $limit ),
+		$out   = array();
+
+		$room = (int) $s['daily_limit'] - self::sent_today();
+		if ( $room <= 0 ) {
+			return array( 'messages' => $out, 'note' => 'daily limit reached' );
+		}
+
+		// 1. Order / transactional SMS first, no delay.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare( "SELECT id, phone, text FROM $t WHERE direction = 'out' AND status = 'queued' AND campaign_id = 0 ORDER BY id ASC LIMIT %d", min( $limit, $room ) ),
 			ARRAY_A
 		);
-		$out = array();
 		foreach ( (array) $rows as $r ) {
-			// Claim the row so it is never sent twice.
-			$claimed = $wpdb->update(
-				$t,
-				array( 'status' => 'sending', 'updated_at' => current_time( 'mysql' ) ),
-				array( 'id' => $r['id'], 'status' => 'queued' )
-			);
-			if ( $claimed ) {
+			if ( self::claim( $r ) ) {
 				$out[] = array( 'id' => (int) $r['id'], 'phone' => $r['phone'], 'text' => $r['text'] );
 			}
+		}
+		if ( $out ) {
+			return array( 'messages' => $out );
+		}
+
+		// 2. At most ONE bulk SMS per poll, with a random gap, inside sending hours, under the bulk daily cap.
+		if ( ! self::in_bulk_hours() ) {
+			return array( 'messages' => $out, 'note' => 'outside bulk hours' );
+		}
+		if ( self::sent_today( true ) >= (int) $s['bulk_daily_limit'] ) {
+			return array( 'messages' => $out, 'note' => 'bulk daily limit reached' );
+		}
+		if ( time() < (int) get_option( 'aw_sms_next_bulk', 0 ) ) {
+			return array( 'messages' => $out, 'note' => 'waiting for gap' );
+		}
+		$row = $wpdb->get_row(
+			"SELECT m.id, m.phone, m.text FROM $t m JOIN $ct c ON c.id = m.campaign_id
+			 WHERE m.direction = 'out' AND m.status = 'queued' AND c.status = 'active'
+			 ORDER BY m.campaign_id ASC, m.id ASC LIMIT 1",
+			ARRAY_A
+		);
+		if ( $row && self::claim( $row ) ) {
+			$gap = max( 10, (int) $s['bulk_gap'] );
+			update_option( 'aw_sms_next_bulk', time() + wp_rand( (int) ( $gap * 0.7 ), (int) ( $gap * 1.3 ) ), false );
+			$out[] = array( 'id' => (int) $row['id'], 'phone' => $row['phone'], 'text' => $row['text'] );
 		}
 		return array( 'messages' => $out );
 	}
@@ -316,6 +414,12 @@ class AW_SMS {
 			'admin_template' => sanitize_textarea_field( $in['admin_template'] ?? '' ),
 			'templates'      => array(),
 			'enabled'        => array(),
+			'daily_limit'      => max( 1, (int) ( $in['daily_limit'] ?? $d['daily_limit'] ) ),
+			'bulk_daily_limit' => max( 0, (int) ( $in['bulk_daily_limit'] ?? $d['bulk_daily_limit'] ) ),
+			'bulk_gap'         => max( 10, (int) ( $in['bulk_gap'] ?? $d['bulk_gap'] ) ),
+			'bulk_start'       => min( 23, max( 0, (int) ( $in['bulk_start'] ?? $d['bulk_start'] ) ) ),
+			'bulk_end'         => min( 24, max( 1, (int) ( $in['bulk_end'] ?? $d['bulk_end'] ) ) ),
+			'optout'           => sanitize_textarea_field( $in['optout'] ?? '' ),
 		);
 		foreach ( array_keys( $d['templates'] ) as $st ) {
 			$out['templates'][ $st ] = sanitize_textarea_field( $in['templates'][ $st ] ?? '' );
@@ -381,6 +485,15 @@ class AW_SMS {
 				<table class="form-table">
 					<tr><th>Admin phone(s)</th><td><input class="regular-text" name="<?php echo esc_attr( $o ); ?>[admin_phone]" value="<?php echo esc_attr( $s['admin_phone'] ); ?>"> <span class="description">Comma-separated. Blank = off.</span></td></tr>
 					<tr><th>Message</th><td><textarea class="large-text" rows="2" name="<?php echo esc_attr( $o ); ?>[admin_template]"><?php echo esc_textarea( $s['admin_template'] ); ?></textarea></td></tr>
+				</table>
+				<h2>Sending limits (protect your SIM from being blocked)</h2>
+				<p>Today: <strong><?php echo (int) self::sent_today(); ?></strong> sent in total (<?php echo (int) self::sent_today( false ); ?> order, <?php echo (int) self::sent_today( true ); ?> bulk).</p>
+				<table class="form-table">
+					<tr><th>Max SMS per day (all)</th><td><input type="number" min="1" name="<?php echo esc_attr( $o ); ?>[daily_limit]" value="<?php echo (int) $s['daily_limit']; ?>"> <span class="description">Keep under your SIM plan's daily SMS limit (many Indian plans: 100/day per SIM; double it if the app uses both SIMs).</span></td></tr>
+					<tr><th>Max bulk/offer SMS per day</th><td><input type="number" min="0" name="<?php echo esc_attr( $o ); ?>[bulk_daily_limit]" value="<?php echo (int) $s['bulk_daily_limit']; ?>"> <span class="description">The rest is kept free for order SMS.</span></td></tr>
+					<tr><th>Gap between bulk SMS</th><td><input type="number" min="10" name="<?php echo esc_attr( $o ); ?>[bulk_gap]" value="<?php echo (int) $s['bulk_gap']; ?>"> seconds <span class="description">(randomised ±30% so it looks natural; 60–120 recommended)</span></td></tr>
+					<tr><th>Bulk sending hours</th><td>from <input type="number" min="0" max="23" style="width:60px" name="<?php echo esc_attr( $o ); ?>[bulk_start]" value="<?php echo (int) $s['bulk_start']; ?>">:00 to <input type="number" min="1" max="24" style="width:60px" name="<?php echo esc_attr( $o ); ?>[bulk_end]" value="<?php echo (int) $s['bulk_end']; ?>">:00 <span class="description">Site time is now <?php echo esc_html( current_time( 'H:i' ) ); ?>. Promotional SMS in India is allowed only 9:00–21:00.</span></td></tr>
+					<tr><th>Do-not-send list</th><td><textarea class="large-text" rows="3" name="<?php echo esc_attr( $o ); ?>[optout]" placeholder="One number per line or comma-separated"><?php echo esc_textarea( $s['optout'] ); ?></textarea><p class="description">Customers who asked not to receive offers. They are skipped in every bulk upload (order SMS still go).</p></td></tr>
 				</table>
 				<?php submit_button(); ?>
 			</form>
@@ -459,6 +572,9 @@ class AW_SMS {
 
 register_activation_hook( __FILE__, array( 'AW_SMS', 'activate' ) );
 AW_SMS::init();
+
+require_once __DIR__ . '/bulk.php';
+AW_SMS_Bulk::init();
 
 /**
  * Use from any theme/plugin code:  aw_send_sms( '9876543210', 'Hello from Adhesivewale' );
