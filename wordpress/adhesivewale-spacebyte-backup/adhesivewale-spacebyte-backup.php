@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Adhesivewale SpaceByte Backup
  * Description: Automatically copies UpdraftPlus backup files to your SpaceByte Cloud Storage account using the SpaceByte API.
- * Version:     1.0.0
+ * Version:     1.1.0
  * Author:      Adhesivewale
  * License:     GPL-2.0-or-later
  * Requires PHP: 7.4
@@ -63,6 +63,7 @@ class AW_SpaceByte_Backup {
 			'folder_id' => '',
 			'keep_days' => 0,   // 0 = never delete old backups from SpaceByte
 			'dir'       => '',  // empty = auto (UpdraftPlus folder)
+			'max_mb'    => 95,  // SpaceByte is behind Cloudflare, which rejects uploads over 100 MB
 		);
 	}
 
@@ -230,6 +231,38 @@ class AW_SpaceByte_Backup {
 		update_option( self::LOG, array_slice( $log, 0, 60 ), false );
 	}
 
+	public static function max_bytes() {
+		$mb = (int) self::settings()['max_mb'];
+		return (int) apply_filters( 'aw_sb_max_upload_mb', $mb > 0 ? $mb : 95 ) * MB_IN_BYTES;
+	}
+
+	/** Remember a file that is too big so it is not retried every hour. */
+	private static function skip( $f, $size ) {
+		$done                   = get_option( self::DONE, array() );
+		$done[ basename( $f ) ] = array( 'size' => $size, 'id' => '', 'time' => time(), 'skipped' => 'too_large' );
+		update_option( self::DONE, $done, false );
+		self::log(
+			basename( $f ),
+			false,
+			sprintf(
+				'Skipped: %s is larger than SpaceByte allows per upload (%d MB). Fix: UpdraftPlus → Settings → Expert settings → "Split archives every" = %d MB, then run a new backup.',
+				size_format( $size ),
+				(int) ( self::max_bytes() / MB_IN_BYTES ),
+				max( 10, (int) ( self::max_bytes() / MB_IN_BYTES ) - 5 )
+			)
+		);
+	}
+
+	public static function skipped_count() {
+		$n = 0;
+		foreach ( (array) get_option( self::DONE, array() ) as $d ) {
+			if ( ! empty( $d['skipped'] ) ) {
+				$n++;
+			}
+		}
+		return $n;
+	}
+
 	/** Backup files waiting to be uploaded, oldest first. */
 	public static function pending_files() {
 		$dir  = self::backup_dir();
@@ -277,10 +310,19 @@ class AW_SpaceByte_Backup {
 					if ( time() - $start > 50 * MINUTE_IN_SECONDS ) {
 						break; // continue next hour
 					}
+					$size = filesize( $f );
+					if ( $size > self::max_bytes() ) {
+						self::skip( $f, $size );
+						continue; // don't let one big file block the others
+					}
 					$r = self::upload( $f, $folder );
 					if ( is_wp_error( $r ) ) {
+						if ( false !== strpos( $r->get_error_message(), 'HTTP 413' ) ) {
+							self::skip( $f, $size );
+							continue;
+						}
 						self::log( basename( $f ), false, $r->get_error_message() );
-						break; // try again next run
+						break; // network/server problem: try again next run
 					}
 					$done                    = get_option( self::DONE, array() );
 					$done[ basename( $f ) ]  = array( 'size' => filesize( $f ), 'id' => $r, 'time' => time() );
@@ -344,6 +386,7 @@ class AW_SpaceByte_Backup {
 			'folder_id' => $cur['folder_id'],
 			'keep_days' => max( 0, (int) ( $in['keep_days'] ?? 0 ) ),
 			'dir'       => sanitize_text_field( $in['dir'] ?? '' ),
+			'max_mb'    => max( 5, min( 5000, absint( $in['max_mb'] ?? 95 ) ) ),
 		);
 		if ( $out['folder'] !== $cur['folder'] || $out['api'] !== $cur['api'] || $out['token'] !== $cur['token'] ) {
 			$out['folder_id'] = ''; // look the folder up again
@@ -409,6 +452,9 @@ class AW_SpaceByte_Backup {
 			<p>
 				Backup folder on this server: <code><?php echo esc_html( $dir ); ?></code> <?php echo is_dir( $dir ) ? '' : '<strong style="color:#b32d2e">(not found)</strong>'; ?><br>
 				Waiting to upload: <strong><?php echo count( $pending ); ?></strong> file(s).
+				<?php $skipped = self::skipped_count(); if ( $skipped ) : ?>
+					<strong style="color:#b32d2e"><?php echo (int) $skipped; ?> file(s) too large</strong> — set UpdraftPlus → Settings → Expert settings → "Split archives every" to <?php echo (int) max( 10, self::max_bytes() / MB_IN_BYTES - 5 ); ?> MB.
+				<?php endif; ?>
 				Next automatic check: <strong><?php echo $next ? esc_html( human_time_diff( $next ) . ( $next > time() ? ' from now' : ' ago' ) ) : 'not scheduled'; ?></strong>
 			</p>
 
@@ -421,6 +467,7 @@ class AW_SpaceByte_Backup {
 					</td></tr>
 					<tr><th>SpaceByte folder</th><td><input class="regular-text" name="<?php echo esc_attr( $o ); ?>[folder]" value="<?php echo esc_attr( $s['folder'] ); ?>"> <span class="description">Created automatically. <?php echo $s['folder_id'] ? 'Folder id: ' . esc_html( $s['folder_id'] ) : ''; ?></span></td></tr>
 					<tr><th>Delete old backups from SpaceByte after</th><td><input type="number" min="0" style="width:80px" name="<?php echo esc_attr( $o ); ?>[keep_days]" value="<?php echo (int) $s['keep_days']; ?>"> days <span class="description">0 = keep forever. Old files go to the SpaceByte trash (not deleted permanently).</span></td></tr>
+					<tr><th>Max file size per upload</th><td><input type="number" min="5" max="5000" style="width:90px" name="<?php echo esc_attr( $o ); ?>[max_mb]" value="<?php echo (int) $s['max_mb']; ?>"> MB <span class="description">SpaceByte (via Cloudflare) rejects files over 100 MB. Bigger files are skipped instead of blocking the others.</span></td></tr>
 					<tr><th>API address</th><td><input class="regular-text" name="<?php echo esc_attr( $o ); ?>[api]" value="<?php echo esc_attr( $s['api'] ); ?>"></td></tr>
 					<tr><th>Backup folder (advanced)</th><td><input class="regular-text" name="<?php echo esc_attr( $o ); ?>[dir]" value="<?php echo esc_attr( $s['dir'] ); ?>" placeholder="Auto: UpdraftPlus folder"></td></tr>
 				</table>
