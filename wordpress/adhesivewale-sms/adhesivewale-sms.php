@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Adhesivewale SMS Gateway
  * Description: Sends WooCommerce order SMS through your own Android phone running the Adhesivewale SMS app. No third-party SMS service.
- * Version:     3.0.0
+ * Version:     3.0.1
  * Author:      Adhesivewale
  * License:     GPL-2.0-or-later
  * Requires PHP: 7.4
@@ -194,10 +194,8 @@ class AW_SMS {
 	}
 
 	public static function auth( WP_REST_Request $req ) {
+		// Header only: keys in URLs end up in server and proxy logs.
 		$key = $req->get_header( 'x-api-key' );
-		if ( ! $key ) {
-			$key = $req->get_param( 'key' );
-		}
 		$s = self::settings();
 		return is_string( $key ) && '' !== $s['api_key'] && hash_equals( $s['api_key'], $key );
 	}
