@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Adhesivewale Hide Login
  * Description: Moves the WordPress login page to a secret address. /wp-login.php and /wp-admin show "Page not found" to visitors who are not logged in.
- * Version:     1.1.0
+ * Version:     1.2.0
  * Author:      Adhesivewale
  * License:     GPL-2.0-or-later
  * Requires PHP: 7.4
@@ -128,8 +128,15 @@ class AW_Hide_Login {
 
 		// 2. Direct /wp-login.php: allow only harmless actions.
 		if ( self::$is_blocked ) {
-			$action = isset( $_REQUEST['action'] ) ? sanitize_key( $_REQUEST['action'] ) : '';
-			if ( in_array( $action, array( 'postpass', 'logout', 'confirmaction' ), true ) && false === strpos( self::request_path(), 'wp-register' ) ) {
+			$action  = isset( $_REQUEST['action'] ) ? sanitize_key( $_REQUEST['action'] ) : '';
+			$allowed = self::is_social_login() // Google / Facebook login (Nextend Social Login) must reach wp-login.php.
+				|| ( in_array( $action, array( 'postpass', 'logout', 'confirmaction' ), true ) && false === strpos( self::request_path(), 'wp-register' ) );
+			if ( $allowed ) {
+				$pagenow = 'wp-login.php';
+				// This request is already running wp-login.php: just let it continue.
+				if ( 'wp-login.php' === basename( (string) ( $_SERVER['SCRIPT_FILENAME'] ?? '' ) ) ) {
+					return;
+				}
 				self::load_login();
 			}
 			self::not_found();
@@ -142,6 +149,12 @@ class AW_Hide_Login {
 				self::not_found();
 			}
 		}
+	}
+
+	/** Social login flows (Nextend Social Login) use wp-login.php?loginSocial=google|facebook|... */
+	private static function is_social_login() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the social-login plugin validates its own OAuth state.
+		return isset( $_GET['loginSocial'] ) && preg_match( '/^[a-z0-9_-]{2,30}$/i', (string) wp_unslash( $_GET['loginSocial'] ) );
 	}
 
 	private static function load_login() {
@@ -178,6 +191,9 @@ class AW_Hide_Login {
 	public static function filter_url( $url ) {
 		if ( ! is_string( $url ) || false === strpos( $url, 'wp-login.php' ) ) {
 			return $url;
+		}
+		if ( false !== strpos( $url, 'loginSocial=' ) ) {
+			return $url; // Keep the redirect URI that is registered in the Google / Facebook app.
 		}
 		// Leave links that come from WordPress' multisite activation page alone.
 		if ( isset( $_SERVER['HTTP_REFERER'] ) && false !== strpos( (string) $_SERVER['HTTP_REFERER'], 'wp-activate.php' ) ) {
