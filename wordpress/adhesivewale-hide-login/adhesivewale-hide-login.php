@@ -195,6 +195,16 @@ class AW_Hide_Login {
 		if ( false !== strpos( $url, 'loginSocial=' ) ) {
 			return $url; // Keep the redirect URI that is registered in the Google / Facebook app.
 		}
+		// Only rewrite links that really point to THIS site's wp-login.php
+		// (not e.g. a Google sign-in URL that carries wp-login.php inside its redirect_uri).
+		$path = (string) wp_parse_url( $url, PHP_URL_PATH );
+		$host = wp_parse_url( $url, PHP_URL_HOST );
+		if ( 'wp-login.php' !== basename( $path ) ) {
+			return $url;
+		}
+		if ( $host && strtolower( $host ) !== strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) ) {
+			return $url;
+		}
 		// Leave links that come from WordPress' multisite activation page alone.
 		if ( isset( $_SERVER['HTTP_REFERER'] ) && false !== strpos( (string) $_SERVER['HTTP_REFERER'], 'wp-activate.php' ) ) {
 			return $url;
